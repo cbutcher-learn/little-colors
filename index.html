@@ -94,6 +94,12 @@
     font-size:11px; color:#B9D9EA; font-weight:700;
     pointer-events:none; z-index:5; user-select:none;
   }
+  .storage-ticker{
+    position:absolute; bottom:8px; left:12px;
+    font-size:11px; color:#B9D9EA; font-weight:700;
+    pointer-events:none; z-index:5; user-select:none;
+  }
+  .storage-ticker.high{ color:var(--coral); }
 
   /* ================= DRAW SCREEN ================= */
   #draw{ position:fixed; inset:0; display:none; flex-direction:column; background:var(--sky); }
@@ -187,7 +193,8 @@
     <div class="dots" id="dots"></div>
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
-    <div class="version-tag">v1.4</div>
+    <div class="storage-ticker" id="storageTicker"></div>
+    <div class="version-tag">v1.5</div>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -291,6 +298,30 @@ const store = {
   }
 };
 const strokesKey = id => `lc_strokes_${id}`;
+
+/* There's no reliable browser API to query the exact localStorage quota —
+   it isn't exposed directly. 5MB (5120 KB) is Safari/iOS's typical practical
+   ceiling, confirmed empirically against this app's real behavior, so it's
+   used here as a reasonable estimate rather than a guaranteed exact figure. */
+const ASSUMED_QUOTA_KB = 5120;
+const STORAGE_WARN_RATIO = 0.8;
+
+function getStorageUsageKB(){
+  let total = 0;
+  Object.keys(localStorage).forEach(k => {
+    total += (localStorage.getItem(k) || "").length;
+  });
+  return total / 1024;
+}
+
+function updateStorageTicker(){
+  const el = document.getElementById("storageTicker");
+  if (!el) return;
+  const usedKB = getStorageUsageKB();
+  const pct = (usedKB / ASSUMED_QUOTA_KB) * 100;
+  el.textContent = `${Math.round(pct)}% storage used`;
+  el.classList.toggle("high", pct >= STORAGE_WARN_RATIO * 100);
+}
 const CUSTOM_KEY = "lc_custom_pages";
 
 /* ---------- App state ---------- */
@@ -353,6 +384,7 @@ function buildCard(p, isClone){
 
 function renderHome(scrollToId){
   lcPages = allPages();
+  updateStorageTicker();
   carousel.innerHTML = "";
   const dotsEl = document.getElementById("dots");
   dotsEl.innerHTML = "";
@@ -822,6 +854,15 @@ document.addEventListener("visibilitychange", ()=>{ if(document.hidden) saveProg
 
 /* ---------- PDF import ---------- */
 document.getElementById("importBtn").addEventListener("pointerup", ()=>{
+  const pct = (getStorageUsageKB() / ASSUMED_QUOTA_KB) * 100;
+  if (pct >= STORAGE_WARN_RATIO * 100){
+    const proceed = confirm(
+      "Storage is running low. This import might not save successfully.\n\n" +
+      "Consider deleting an old page first to make room.\n\n" +
+      "Continue with import anyway?"
+    );
+    if (!proceed) return;
+  }
   document.getElementById("pdfInput").click();
 });
 async function fileToOutlineData(file){
