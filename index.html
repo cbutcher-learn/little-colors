@@ -78,6 +78,11 @@
     background:var(--coral); color:#fff; font-weight:900; font-size:16px; border:3px solid #fff;
     display:flex; align-items:center; justify-content:center; box-shadow:0 2px 0 rgba(0,0,0,.2); z-index:2;
   }
+  .page-card .wipe{
+    position:absolute; bottom:8px; right:8px; height:34px; padding:0 12px; border-radius:17px;
+    background:#6C757D; color:#fff; font-weight:800; font-size:14px; border:3px solid #fff;
+    display:flex; align-items:center; justify-content:center; box-shadow:0 2px 0 rgba(0,0,0,.2); z-index:2;
+  }
 
   .nav-arrow{
     position:absolute; top:50%; transform:translateY(-50%); width:52px; height:52px;
@@ -194,7 +199,7 @@
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
     <div class="storage-ticker" id="storageTicker"></div>
-    <div class="version-tag">v1.5</div>
+    <div class="version-tag">v1.6</div>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -261,6 +266,19 @@
     </div>
   </div>
   
+  <div class="modal-backdrop" id="wipeModal">
+    <div class="modal-card">
+      <p>Wipe all the coloring off this picture? This can't be undone.</p>
+      <p id="wipeGateText">Adult Gate: What is 7 + 5?</p>
+      <input type="number" id="wipeMathAnswer" inputmode="numeric" style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
+      <p id="wipeErrorMsg" style="color:var(--coral); font-size:14px; margin:0 0 12px 0; display:none;">Incorrect answer, try again!</p>
+      <div class="modal-actions">
+        <button class="sticker btn-yes" id="confirmWipe">Yes, wipe it</button>
+        <button class="sticker btn-no" id="cancelWipe">No, keep it</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="clearModal">
     <div class="modal-card">
       <p>Wipe this whole picture clean?</p>
@@ -362,6 +380,7 @@ function buildCard(p, isClone){
     : `<div class="outline-svg">${OUTLINES[p.id]}</div>`;
   card.innerHTML = `
     ${(p.custom && !isClone) ? '<button class="del">✕</button>' : ''}
+    ${(p.custom && !isClone && savedStrokes) ? '<button class="wipe">🧽 Wipe</button>' : ''}
     <div class="dot"></div>
     <div class="art">
       ${savedStrokes ? `<img class="strokes-img" src="${savedStrokes}" alt="">` : ''}
@@ -370,7 +389,7 @@ function buildCard(p, isClone){
     <div class="name">${p.name}</div>
   `;
   card.addEventListener("pointerup", (e)=>{
-    if (e.target.closest(".del")) return;
+    if (e.target.closest(".del") || e.target.closest(".wipe")) return;
     openPage(p);
   });
   if (p.custom && !isClone){
@@ -378,6 +397,13 @@ function buildCard(p, isClone){
       e.stopPropagation();
       openDeleteModal(p.id);
     });
+    const wipeBtn = card.querySelector(".wipe");
+    if (wipeBtn){
+      wipeBtn.addEventListener("pointerup", (e)=>{
+        e.stopPropagation();
+        openWipeModal(p.id);
+      });
+    }
   }
   return card;
 }
@@ -1016,6 +1042,51 @@ document.getElementById("confirmDelete").addEventListener("pointerup", ()=>{
     document.getElementById("deleteErrorMsg").style.display = "block";
     document.getElementById("deleteMathAnswer").value = "";
     document.getElementById("deleteMathAnswer").focus();
+  }
+});
+
+/* ---------- Wipe Modal (carousel card) & Parent Gate ---------- */
+let pendingWipeId = null;
+let currentWipeAnswer = 0;
+
+function closeWipeModal(){
+  document.getElementById("wipeModal").classList.remove("show");
+  document.getElementById("wipeErrorMsg").style.display = "none";
+  pendingWipeId = null;
+}
+
+function openWipeModal(pageId){
+  pendingWipeId = pageId;
+  const num1 = Math.floor(Math.random() * 8) + 3;
+  const num2 = Math.floor(Math.random() * 8) + 3;
+  currentWipeAnswer = num1 + num2;
+  document.getElementById("wipeGateText").textContent = `Adult Gate: What is ${num1} + ${num2}?`;
+  document.getElementById("wipeMathAnswer").value = "";
+  document.getElementById("wipeErrorMsg").style.display = "none";
+  document.getElementById("wipeModal").classList.add("show");
+}
+
+document.getElementById("wipeModal").addEventListener("pointerup", (e)=>{
+  if (e.target.id === "wipeModal") closeWipeModal();
+});
+
+document.getElementById("cancelWipe").addEventListener("pointerup", closeWipeModal);
+
+document.getElementById("confirmWipe").addEventListener("pointerup", ()=>{
+  const input = parseInt(document.getElementById("wipeMathAnswer").value, 10);
+  if (input === currentWipeAnswer){
+    if (pendingWipeId){
+      const id = pendingWipeId;
+      localStorage.removeItem(strokesKey(id));
+      closeWipeModal();
+      renderHome(id);
+    } else {
+      closeWipeModal();
+    }
+  } else {
+    document.getElementById("wipeErrorMsg").style.display = "block";
+    document.getElementById("wipeMathAnswer").value = "";
+    document.getElementById("wipeMathAnswer").focus();
   }
 });
 
