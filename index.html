@@ -20,7 +20,10 @@
     --coral:#FF6B6B;
     --leaf:#3CB878;
   }
-  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none;}
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;}
+  /* the Adult Gate answer box must stay typeable */
+  input, textarea{ -webkit-user-select:text; user-select:text; }
+  img, canvas, svg{ -webkit-user-drag:none; -webkit-touch-callout:none; }
   html,body{
     margin:0; padding:0; height:100%; overflow:hidden;
     font-family:-apple-system, "SF Pro Rounded", ui-rounded, "Segoe UI Rounded", system-ui, sans-serif;
@@ -145,7 +148,7 @@
     position:relative; z-index:10; background:var(--sky);
   }
 
-  .canvas-wrap{ flex:1; min-width:0; display:flex; align-items:center; justify-content:center; padding:0; min-height:0; width:100%; }
+  .canvas-wrap{ position:relative; flex:1; min-width:0; display:flex; align-items:center; justify-content:center; padding:0; min-height:0; width:100%; }
   #canvasFrame{
     position:relative; background:var(--paper);
     border-radius:20px; box-shadow:0 8px 0 rgba(0,0,0,0.12);
@@ -168,8 +171,44 @@
   .shape-btn{ width:128px; height:128px; font-size:48px; background:#8791A8; flex:0 0 auto; border-radius:32px; }
   .shape-btn.selected{ background:var(--sun); }
 
-  .color-swatch{ width:96px; height:96px; border-radius:50%; box-shadow:0 6px 0 rgba(0,0,0,.18); outline:6px solid #fff; outline-offset:-6px; }
+  /* ten swatches: shrink a little on narrower screens so they all fit without scrolling */
+  .color-swatch{
+    --sw: min(96px, calc((100vw - 140px - 24px - 90px) / 10));
+    width:var(--sw); height:var(--sw); flex:0 0 auto; border-radius:50%;
+    box-shadow:0 6px 0 rgba(0,0,0,.18); outline:6px solid #fff; outline-offset:-6px; touch-action:none;
+  }
+  .color-swatch.is-white{ outline-color:#C9D1E0; }
   .color-swatch.selected{ outline-color:var(--ink); transform:scale(1.12); }
+  .color-swatch.dragging{ opacity:.35; }
+
+  /* ---- Mixing palette: lower-left of the drawing area ---- */
+  #palette{
+    position:absolute; left:16px; bottom:14px; z-index:8;
+    display:flex; flex-direction:column; align-items:flex-start; gap:12px; touch-action:none;
+  }
+  .palette-top{ display:flex; align-items:center; gap:16px; padding-left:14px; }
+  .prev-palette{
+    width:56px; height:56px; border-radius:50%; border:4px solid #fff; background:var(--paper);
+    box-shadow:0 4px 0 rgba(0,0,0,.18);
+  }
+  .prev-palette.empty{ background:transparent; border:4px dashed #B9C3D6; box-shadow:none; }
+  .palette-undo{
+    width:56px; height:56px; padding:0; border-radius:50%; background:#8791A8; color:#fff;
+    font-size:30px; line-height:1; display:flex; align-items:center; justify-content:center;
+  }
+  .palette-undo.disabled{ opacity:.4; pointer-events:none; }
+  .palette-circle{
+    width:128px; height:128px; border-radius:50%; position:relative; overflow:hidden;
+    border:6px solid var(--ink); box-shadow:0 6px 0 rgba(0,0,0,.18); background:#E63946;
+    transition:transform .15s;
+  }
+  .palette-circle.hot{ transform:scale(1.12); }   /* a dragged color is hovering over it */
+  .palette-swirl{ position:absolute; inset:-12%; border-radius:50%; opacity:0; pointer-events:none; }
+  #dragGhost{
+    position:fixed; width:84px; height:84px; border-radius:50%; border:6px solid #fff;
+    box-shadow:0 8px 0 rgba(0,0,0,.22), 0 0 0 2px rgba(0,0,0,.12); pointer-events:none; z-index:60;
+    display:none; transform:translate(-50%,-50%);
+  }
 
   .modal-backdrop{
     position:fixed; inset:0; background:rgba(20,20,30,0.45); display:none;
@@ -211,7 +250,7 @@
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
     <div class="storage-ticker" id="storageTicker"></div>
-    <div class="version-tag">v1.7.1</div>
+    <div class="version-tag">v1.8</div>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -234,6 +273,13 @@
           <div id="canvasFrame">
             <canvas id="drawCanvas"></canvas>
             <img id="outlineImg" alt="">
+          </div>
+          <div id="palette">
+            <div class="palette-top">
+              <div class="prev-palette empty" id="prevPalette"></div>
+              <button class="sticker palette-undo disabled" id="paletteUndoBtn" title="Undo last mix">↺</button>
+            </div>
+            <div class="palette-circle" id="paletteCircle"><div class="palette-swirl" id="paletteSwirl"></div></div>
           </div>
         </div>
         <div class="color-row" id="colorRow"></div>
@@ -316,7 +362,8 @@ const ANIMALS = [];
 const COLORS = [
   {name:"Red", v:"#E63946"}, {name:"Orange", v:"#F3722C"}, {name:"Yellow", v:"#F9C74F"},
   {name:"Green", v:"#43AA8B"}, {name:"Blue", v:"#1F75FE"}, {name:"Purple", v:"#9B5DE5"},
-  {name:"Brown", v:"#8D5A44"}, {name:"Black", v:"#22222A"}
+  {name:"Pink", v:"#FF8FB1"}, {name:"Brown", v:"#8D5A44"}, {name:"Black", v:"#22222A"},
+  {name:"White", v:"#FFFFFF"}
 ];
 
 /* ---------- Storage (IndexedDB, on the iPad's own disk, works offline) ----------
@@ -687,21 +734,206 @@ document.getElementById("nextBtn").addEventListener("pointerup", ()=>{
 });
 
 /* ---------- Toolbar rendering ---------- */
+/* ---------- Mixing palette ----------
+   The big circle always shows the active brush color.
+   - Tap a color  -> it replaces what's in the palette.
+   - Drag a color onto the palette -> it is mixed in (and can be repeated: more black = darker).
+   Mixing works like paint (blue + yellow = green) by mixing in a red-yellow-blue color model.
+   Black and white count as half a part each so shades and tints build up gradually. */
+const BLACK_HEX = "#22222A", WHITE_HEX = "#FFFFFF";
+const ACHROMATIC_DROP_PARTS = 0.5;
+const PALETTE_HISTORY_MAX = 12;
+
+function hexToUnit(hex){
+  const n = parseInt(hex.slice(1), 16);
+  return [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255];
+}
+function unitToHex(c){
+  return "#" + c.map(v => Math.round(Math.min(1, Math.max(0, v))*255).toString(16).padStart(2,"0")).join("").toUpperCase();
+}
+
+/* Paint-style mixing, tied to this app's own swatches.
+   Each swatch is described by its "paint hue" (how much red / yellow / blue it contains, strongest = 1),
+   plus how much white (tint) or black (shade) is in it. Mixing adds these up by parts, so:
+   red + yellow = your Orange, blue + yellow = your Green, red + blue = your Purple,
+   and mixing all three primaries gives a muddy brown, just like real paint. */
+const RYB_CORNERS = {
+  "000":"#FFFFFF", "100":"#E63946", "010":"#F9C74F", "001":"#1F75FE",
+  "110":"#F3722C", "101":"#9B5DE5", "011":"#43AA8B", "111":"#6B4A38"
+};
+const SWATCH_MIX = {
+  "#E63946":{hue:[1,0,0]},    "#F3722C":{hue:[1,1,0]},  "#F9C74F":{hue:[0,1,0]},
+  "#43AA8B":{hue:[0,1,1]},    "#1F75FE":{hue:[0,0,1]},  "#9B5DE5":{hue:[1,0,1]},
+  "#FF8FB1":{hue:[1,0,0.1], w:0.45},                    // pink = red + a good amount of white
+  "#8D5A44":{hue:[1,0.75,0.4], k:0.15},                 // brown = all three paints, slightly dark
+  "#22222A":{k:1},            "#FFFFFF":{w:1}
+};
+function rybToRgb(r, y, b){
+  const out = [0,0,0];
+  for (const key in RYB_CORNERS){
+    const [cr,cy,cb] = key.split("").map(Number);
+    const wgt = (cr ? r : 1-r) * (cy ? y : 1-y) * (cb ? b : 1-b);
+    const col = hexToUnit(RYB_CORNERS[key]);
+    for (let k=0; k<3; k++) out[k] += col[k]*wgt;
+  }
+  return out;
+}
+
+/* recipe = [{hex, parts}, ...] -> one mixed hex color */
+function mixRecipe(recipe){
+  const upper = recipe.map(e => e.hex.toUpperCase());
+  if (new Set(upper).size === 1) return recipe[0].hex;
+  const BLK = hexToUnit(BLACK_HEX);
+  let total = 0, cm = 0, wm = 0, km = 0, hue = [0,0,0];
+  recipe.forEach((e,i)=>{
+    const m = SWATCH_MIX[upper[i]];
+    if (!m) return;
+    const wf = m.w || 0, kf = m.k || 0, cf = 1 - wf - kf;
+    total += e.parts; wm += e.parts*wf; km += e.parts*kf;
+    if (m.hue && cf > 0){
+      cm += e.parts*cf;
+      hue = hue.map((v,k) => v + m.hue[k]*e.parts*cf);
+    }
+  });
+  if (!total) return recipe[recipe.length-1].hex;
+  let rgb;
+  if (cm > 0){
+    const mx = Math.max(...hue);
+    const base = rybToRgb(hue[0]/mx, hue[1]/mx, hue[2]/mx);
+    rgb = [0,1,2].map(k => base[k]*(cm/total) + wm/total + BLK[k]*(km/total));
+  } else {
+    rgb = [0,1,2].map(k => (wm + BLK[k]*km) / (wm+km));
+  }
+  return unitToHex(rgb);
+}
+
+let palette = { recipe:[{hex:COLORS[0].v, parts:1}], hex:COLORS[0].v };
+let paletteHistory = [];   // earlier palettes; the last one is what "undo" brings back
+
+function paletteIsPure(){
+  return new Set(palette.recipe.map(e => e.hex.toUpperCase())).size === 1;
+}
+
+function syncPaletteUI(){
+  currentColor = palette.hex;
+  document.getElementById("paletteCircle").style.background = palette.hex;
+  const prev = paletteHistory[paletteHistory.length-1];
+  const prevEl = document.getElementById("prevPalette");
+  prevEl.classList.toggle("empty", !prev);
+  prevEl.style.background = prev ? prev.hex : "";
+  document.getElementById("paletteUndoBtn").classList.toggle("disabled", !prev);
+  const pure = paletteIsPure();
+  document.querySelectorAll(".color-swatch").forEach(el=>{
+    el.classList.toggle("selected", pure && el.dataset.hex.toUpperCase() === palette.recipe[0].hex.toUpperCase());
+  });
+}
+
+function pushPaletteHistory(){
+  paletteHistory.push(palette);
+  if (paletteHistory.length > PALETTE_HISTORY_MAX) paletteHistory.shift();
+}
+
+function selectBaseColor(hex){
+  pushPaletteHistory();
+  palette = { recipe:[{hex, parts:1}], hex };
+  syncPaletteUI();
+}
+
+function playSwirl(fromHex, dropHex){
+  const sw = document.getElementById("paletteSwirl");
+  const circle = document.getElementById("paletteCircle");
+  sw.style.background = `conic-gradient(${fromHex}, ${dropHex}, ${fromHex}, ${dropHex}, ${fromHex})`;
+  if (sw.animate){
+    sw.animate([
+      {opacity:1, transform:"rotate(0deg) scale(1)"},
+      {opacity:1, transform:"rotate(300deg) scale(1)", offset:0.6},
+      {opacity:0, transform:"rotate(540deg) scale(0.85)"}
+    ], {duration:800, easing:"ease-out"});
+    circle.animate([{transform:"scale(1)"},{transform:"scale(1.12)"},{transform:"scale(1)"}], {duration:450});
+  }
+}
+
+function mixColorIntoPalette(hex){
+  const before = palette.hex;
+  pushPaletteHistory();
+  const achromatic = [BLACK_HEX, WHITE_HEX].includes(hex.toUpperCase());
+  const recipe = palette.recipe.concat([{hex, parts: achromatic ? ACHROMATIC_DROP_PARTS : 1}]);
+  palette = { recipe, hex: mixRecipe(recipe) };
+  syncPaletteUI();
+  playSwirl(before, hex);
+}
+
+function undoPaletteChange(){
+  if (!paletteHistory.length) return;
+  palette = paletteHistory.pop();
+  syncPaletteUI();
+}
+
+document.getElementById("paletteUndoBtn").addEventListener("pointerup", undoPaletteChange);
+
+/* ---------- Toolbar rendering (color swatches: tap to select, drag onto the palette to mix) ---------- */
+const DRAG_START_PX = 12;      // moving less than this is a tap, not a drag
+const GHOST_LIFT_PX = 70;      // the dragged dot floats above the finger so it stays visible
+let swatchDrag = null;
+
+function paletteHit(gx, gy){
+  const r = document.getElementById("paletteCircle").getBoundingClientRect();
+  const pad = 28;
+  return gx >= r.left-pad && gx <= r.right+pad && gy >= r.top-pad && gy <= r.bottom+pad;
+}
+
+function endSwatchDrag(){
+  if (!swatchDrag) return;
+  swatchDrag.el.classList.remove("dragging");
+  document.getElementById("dragGhost").style.display = "none";
+  document.getElementById("paletteCircle").classList.remove("hot");
+  swatchDrag = null;
+}
+
 function renderColors(){
   const row = document.getElementById("colorRow");
   row.innerHTML = "";
-  COLORS.forEach((c,i)=>{
+  let ghost = document.getElementById("dragGhost");
+  if (!ghost){ ghost = document.createElement("div"); ghost.id = "dragGhost"; document.body.appendChild(ghost); }
+  COLORS.forEach((c)=>{
     const b = document.createElement("button");
-    b.className = "sticker color-swatch" + (i===0 ? " selected":"");
+    b.className = "sticker color-swatch" + (c.v.toUpperCase() === WHITE_HEX ? " is-white" : "");
     b.style.background = c.v;
+    b.dataset.hex = c.v;
     b.title = c.name;
-    b.addEventListener("pointerup", ()=>{
-      currentColor = c.v;
-      document.querySelectorAll(".color-swatch").forEach(el=>el.classList.remove("selected"));
-      b.classList.add("selected");
+    b.addEventListener("pointerdown", (e)=>{
+      if (swatchDrag) return;                      // one finger at a time
+      swatchDrag = { id:e.pointerId, hex:c.v, el:b, x0:e.clientX, y0:e.clientY, moved:false };
+      try{ b.setPointerCapture(e.pointerId); }catch(err){}
     });
+    b.addEventListener("pointermove", (e)=>{
+      if (!swatchDrag || e.pointerId !== swatchDrag.id) return;
+      if (!swatchDrag.moved && Math.hypot(e.clientX - swatchDrag.x0, e.clientY - swatchDrag.y0) > DRAG_START_PX){
+        swatchDrag.moved = true;
+        b.classList.add("dragging");
+        ghost.style.background = c.v;
+        ghost.style.display = "block";
+      }
+      if (swatchDrag.moved){
+        const gx = e.clientX, gy = e.clientY - GHOST_LIFT_PX;
+        ghost.style.left = gx + "px";
+        ghost.style.top = gy + "px";
+        document.getElementById("paletteCircle").classList.toggle("hot", paletteHit(gx, gy));
+      }
+    });
+    b.addEventListener("pointerup", (e)=>{
+      if (!swatchDrag || e.pointerId !== swatchDrag.id) return;
+      const d = swatchDrag;
+      const dropped = d.moved && paletteHit(e.clientX, e.clientY - GHOST_LIFT_PX);
+      endSwatchDrag();
+      if (!d.moved) selectBaseColor(d.hex);        // a tap: replace the palette
+      else if (dropped) mixColorIntoPalette(d.hex); // dropped on the palette: mix it in
+      // otherwise: dropped somewhere else, nothing changes
+    });
+    b.addEventListener("pointercancel", endSwatchDrag);
     row.appendChild(b);
   });
+  syncPaletteUI();
 }
 
 let currentZoom = 1;
@@ -1299,6 +1531,15 @@ document.getElementById("confirmWipe").addEventListener("pointerup", ()=>{
 });
 
 /* ---------- Init ---------- */
+/* Keep the screen from highlighting text/images or showing copy/save menus (the Adult Gate box stays editable) */
+function isEditableTarget(t){
+  const el = t && t.nodeType === 1 ? t : (t && t.parentElement);
+  return !!(el && el.closest && el.closest("input, textarea"));
+}
+document.addEventListener("selectstart", (e)=>{ if (!isEditableTarget(e.target)) e.preventDefault(); });
+document.addEventListener("contextmenu", (e)=>{ if (!isEditableTarget(e.target)) e.preventDefault(); });
+document.addEventListener("dragstart", (e)=>{ e.preventDefault(); });
+
 renderColors();
 initStorage().then(()=> renderHome());
   
