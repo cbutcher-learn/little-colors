@@ -66,7 +66,17 @@
     display:flex; flex-direction:column; align-items:center; justify-content:center;
     padding:10px; box-shadow:0 6px 0 rgba(0,0,0,0.1);
   }
-  .page-card .art{ width:82%; height:78%; position:relative; }
+  /* The coloring is saved on a 4:3 canvas, with the picture centered inside it (just like the
+     drawing screen). So the card draws both layers in one shared 4:3 "frame", sized so the
+     picture fills the art box. --ap is the picture's width/height, set from JS once it loads. */
+  .page-card .art{ width:82%; height:78%; position:relative; container-type:size; overflow:hidden; --ap:1.3333; }
+  .page-card .art .frame{
+    --pw: min(100cqw, calc(100cqh * var(--ap)));
+    --ph: calc(var(--pw) / var(--ap));
+    position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    width: max(var(--pw), calc(var(--ph) * 4 / 3));
+    height: max(var(--ph), calc(var(--pw) * 3 / 4));
+  }
   .page-card .art .strokes-img{ position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
   .page-card .art .outline-img, .page-card .art .outline-svg{ position:absolute; inset:0; width:100%; height:100%; object-fit:contain; mix-blend-mode:multiply; pointer-events:none; }
   .page-card .art .outline-svg svg{ width:100%; height:100%; display:block; }
@@ -79,10 +89,12 @@
     display:flex; align-items:center; justify-content:center; box-shadow:0 2px 0 rgba(0,0,0,.2); z-index:2;
   }
   .page-card .wipe{
-    position:absolute; bottom:8px; right:8px; height:34px; padding:0 12px; border-radius:17px;
-    background:#6C757D; color:#fff; font-weight:800; font-size:14px; border:3px solid #fff;
+    position:absolute; bottom:14px; right:14px; height:54px; padding:0 24px; border-radius:27px;
+    background:#6C757D; color:#fff; font-weight:800; font-size:19px; border:3px solid #fff;
     display:flex; align-items:center; justify-content:center; box-shadow:0 2px 0 rgba(0,0,0,.2); z-index:2;
   }
+  /* invisible extra tap area so a near-miss still counts as tapping the pill (not opening the picture) */
+  .page-card .wipe::before{ content:""; position:absolute; inset:-14px; }
 
   .nav-arrow{
     position:absolute; top:50%; transform:translateY(-50%); width:52px; height:52px;
@@ -199,7 +211,7 @@
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
     <div class="storage-ticker" id="storageTicker"></div>
-    <div class="version-tag">v1.7</div>
+    <div class="version-tag">v1.7.1</div>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -554,12 +566,21 @@ function buildCard(p, isClone){
     ${(p.custom && !isClone) ? '<button class="del">✕</button>' : ''}
     ${(p.custom && !isClone && savedStrokes) ? '<button class="wipe">🧽 Wipe</button>' : ''}
     <div class="dot"></div>
-    <div class="art">
+    <div class="art"><div class="frame">
       ${savedStrokes ? `<img class="strokes-img" src="${savedStrokes}" alt="">` : ''}
       ${outlineHtml}
-    </div>
+    </div></div>
     <div class="name">${p.name}</div>
   `;
+  const outlineEl = card.querySelector(".outline-img");
+  if (outlineEl){
+    const setAspect = ()=>{
+      if (outlineEl.naturalWidth && outlineEl.naturalHeight){
+        card.querySelector(".art").style.setProperty("--ap", (outlineEl.naturalWidth / outlineEl.naturalHeight).toFixed(4));
+      }
+    };
+    if (outlineEl.complete) setAspect(); else outlineEl.addEventListener("load", setAspect);
+  }
   card.addEventListener("pointerup", (e)=>{
     if (e.target.closest(".del") || e.target.closest(".wipe")) return;
     openPage(p);
