@@ -148,7 +148,7 @@
     position:relative; z-index:10; background:var(--sky);
   }
 
-  .canvas-wrap{ position:relative; flex:1; min-width:0; display:flex; align-items:center; justify-content:center; padding:0; min-height:0; width:100%; }
+  .canvas-wrap{ touch-action:none; position:relative; flex:1; min-width:0; display:flex; align-items:center; justify-content:center; padding:0; min-height:0; width:100%; }
   #canvasFrame{
     position:relative; background:var(--paper);
     border-radius:20px; box-shadow:0 8px 0 rgba(0,0,0,0.12);
@@ -188,10 +188,12 @@
   }
   .palette-top{ display:flex; align-items:center; gap:16px; padding-left:14px; }
   .prev-palette{
-    width:56px; height:56px; border-radius:50%; border:4px solid #fff; background:var(--paper);
+    position:relative; width:56px; height:56px; border-radius:50%; border:4px solid #fff; background:var(--paper);
     box-shadow:0 4px 0 rgba(0,0,0,.18);
   }
-  .prev-palette.empty{ background:transparent; border:4px dashed #B9C3D6; box-shadow:none; }
+  .prev-palette::before{ content:""; position:absolute; inset:-8px; border-radius:50%; }  /* bigger tap area */
+  .prev-palette:active{ transform:translateY(3px) scale(0.96); }
+  .prev-palette.empty{ background:transparent; border:4px dashed #B9C3D6; box-shadow:none; pointer-events:none; }
   .palette-undo{
     width:56px; height:56px; padding:0; border-radius:50%; background:#8791A8; color:#fff;
     font-size:30px; line-height:1; display:flex; align-items:center; justify-content:center;
@@ -250,7 +252,7 @@
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
     <div class="storage-ticker" id="storageTicker"></div>
-    <div class="version-tag">v1.8</div>
+    <div class="version-tag">v1.9</div>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -315,7 +317,7 @@
   <div class="modal-backdrop" id="deleteModal">
     <div class="modal-card">
       <p id="deleteGateText">Adult Gate: What is 7 + 5?</p>
-      <input type="number" id="deleteMathAnswer" inputmode="numeric" style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
+      <input type="number" id="deleteMathAnswer" inputmode="numeric" disabled style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
       <p id="deleteErrorMsg" style="color:var(--coral); font-size:14px; margin:0 0 12px 0; display:none;">Incorrect answer, try again!</p>
       <div class="modal-actions">
         <button class="sticker btn-yes" id="confirmDelete">Delete Page</button>
@@ -328,7 +330,7 @@
     <div class="modal-card">
       <p>Wipe all the coloring off this picture? This can't be undone.</p>
       <p id="wipeGateText">Adult Gate: What is 7 + 5?</p>
-      <input type="number" id="wipeMathAnswer" inputmode="numeric" style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
+      <input type="number" id="wipeMathAnswer" inputmode="numeric" disabled style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
       <p id="wipeErrorMsg" style="color:var(--coral); font-size:14px; margin:0 0 12px 0; display:none;">Incorrect answer, try again!</p>
       <div class="modal-actions">
         <button class="sticker btn-yes" id="confirmWipe">Yes, wipe it</button>
@@ -807,35 +809,50 @@ function mixRecipe(recipe){
   return unitToHex(rgb);
 }
 
+/* How the palette remembers things:
+   - palette          = the CURRENT palette (what the big circle shows and what you paint with)
+   - paletteEdits     = earlier steps of the current palette, so Undo can take back the last mix you added
+   - priorPalette     = the last COMPLETE palette (shown in the small circle). Tap it to bring it back.
+   - paletteBaseHistory = lets Undo also take back "picked a new base color" / "brought back the prior palette",
+                          but only once there is nothing left to undo inside the current palette. */
 let palette = { recipe:[{hex:COLORS[0].v, parts:1}], hex:COLORS[0].v };
-let paletteHistory = [];   // earlier palettes; the last one is what "undo" brings back
+let paletteEdits = [];
+let priorPalette = null;
+let paletteBaseHistory = [];
 
 function paletteIsPure(){
   return new Set(palette.recipe.map(e => e.hex.toUpperCase())).size === 1;
 }
 
+function canUndoPalette(){
+  return paletteEdits.length > 0 || paletteBaseHistory.length > 0;
+}
+
 function syncPaletteUI(){
   currentColor = palette.hex;
   document.getElementById("paletteCircle").style.background = palette.hex;
-  const prev = paletteHistory[paletteHistory.length-1];
   const prevEl = document.getElementById("prevPalette");
-  prevEl.classList.toggle("empty", !prev);
-  prevEl.style.background = prev ? prev.hex : "";
-  document.getElementById("paletteUndoBtn").classList.toggle("disabled", !prev);
+  prevEl.classList.toggle("empty", !priorPalette);
+  prevEl.style.background = priorPalette ? priorPalette.hex : "";
+  document.getElementById("paletteUndoBtn").classList.toggle("disabled", !canUndoPalette());
   const pure = paletteIsPure();
   document.querySelectorAll(".color-swatch").forEach(el=>{
     el.classList.toggle("selected", pure && el.dataset.hex.toUpperCase() === palette.recipe[0].hex.toUpperCase());
   });
 }
 
-function pushPaletteHistory(){
-  paletteHistory.push(palette);
-  if (paletteHistory.length > PALETTE_HISTORY_MAX) paletteHistory.shift();
+function pushBaseHistory(){
+  paletteBaseHistory.push({ palette, edits: paletteEdits, prior: priorPalette });
+  if (paletteBaseHistory.length > PALETTE_HISTORY_MAX) paletteBaseHistory.shift();
 }
 
+/* Picking a base color: the palette you had becomes the prior palette */
 function selectBaseColor(hex){
-  pushPaletteHistory();
+  if (paletteIsPure() && palette.recipe[0].hex.toUpperCase() === hex.toUpperCase()) return;  // already that color
+  pushBaseHistory();
+  priorPalette = palette;
   palette = { recipe:[{hex, parts:1}], hex };
+  paletteEdits = [];
   syncPaletteUI();
 }
 
@@ -853,9 +870,11 @@ function playSwirl(fromHex, dropHex){
   }
 }
 
+/* Dropping a color on the palette: mixes into the current palette (the prior palette is untouched) */
 function mixColorIntoPalette(hex){
   const before = palette.hex;
-  pushPaletteHistory();
+  paletteEdits.push(palette);
+  if (paletteEdits.length > 30) paletteEdits.shift();
   const achromatic = [BLACK_HEX, WHITE_HEX].includes(hex.toUpperCase());
   const recipe = palette.recipe.concat([{hex, parts: achromatic ? ACHROMATIC_DROP_PARTS : 1}]);
   palette = { recipe, hex: mixRecipe(recipe) };
@@ -863,13 +882,33 @@ function mixColorIntoPalette(hex){
   playSwirl(before, hex);
 }
 
+/* Tapping the small circle: bring the prior palette back (the current one becomes the prior) */
+function swapWithPriorPalette(){
+  if (!priorPalette) return;
+  pushBaseHistory();
+  const old = palette;
+  palette = priorPalette;
+  priorPalette = old;
+  paletteEdits = [];
+  syncPaletteUI();
+  const circle = document.getElementById("paletteCircle");
+  if (circle.animate) circle.animate([{transform:"scale(1)"},{transform:"scale(1.12)"},{transform:"scale(1)"}], {duration:350});
+}
+
+/* Undo: first takes back mixes added to the current palette; when there are none left,
+   it takes back the last "new base color" / "bring back prior palette" step. */
 function undoPaletteChange(){
-  if (!paletteHistory.length) return;
-  palette = paletteHistory.pop();
+  if (paletteEdits.length){
+    palette = paletteEdits.pop();
+  } else if (paletteBaseHistory.length){
+    const snap = paletteBaseHistory.pop();
+    palette = snap.palette; paletteEdits = snap.edits; priorPalette = snap.prior;
+  } else return;
   syncPaletteUI();
 }
 
 document.getElementById("paletteUndoBtn").addEventListener("pointerup", undoPaletteChange);
+document.getElementById("prevPalette").addEventListener("pointerup", swapWithPriorPalette);
 
 /* ---------- Toolbar rendering (color swatches: tap to select, drag onto the palette to mix) ---------- */
 const DRAG_START_PX = 12;      // moving less than this is a tap, not a drag
@@ -936,27 +975,38 @@ function renderColors(){
   syncPaletteUI();
 }
 
+const ZOOM_MIN = 0.6, ZOOM_MAX = 3.0;
 let currentZoom = 1;
+let panX = 0, panY = 0;      // how far the picture has been moved (only possible while zoomed in)
 
 const zoomIn = document.getElementById("zoomInBtn");
 const zoomOut = document.getElementById("zoomOutBtn");
 
 if (zoomIn) {
   zoomIn.addEventListener("pointerup", ()=>{
-    currentZoom = Math.min(2.0, currentZoom + 0.15);
+    currentZoom = Math.min(ZOOM_MAX, currentZoom + 0.15);
     applyZoom();
   });
 }
 if (zoomOut) {
   zoomOut.addEventListener("pointerup", ()=>{
-    currentZoom = Math.max(0.6, currentZoom - 0.15);
+    currentZoom = Math.max(ZOOM_MIN, currentZoom - 0.15);
     applyZoom();
   });
 }
 
+/* keeps the picture from being dragged completely out of view */
+function clampPan(){
+  const maxX = Math.max(0, (currentZoom - 1) * canvasFrame.offsetWidth / 2);
+  const maxY = Math.max(0, (currentZoom - 1) * canvasFrame.offsetHeight / 2);
+  panX = Math.min(maxX, Math.max(-maxX, panX));
+  panY = Math.min(maxY, Math.max(-maxY, panY));
+}
+
 function applyZoom(){
   if (canvasFrame) {
-    canvasFrame.style.transform = `scale(${currentZoom})`;
+    clampPan();
+    canvasFrame.style.transform = `translate(${panX}px, ${panY}px) scale(${currentZoom})`;
     canvasFrame.style.transformOrigin = "center center";
   }
 }
@@ -1009,7 +1059,7 @@ function sizeCanvasFrame(){
     ctx.drawImage(tmp, 0,0, drawCanvas.width, drawCanvas.height);
   }
 }
-window.addEventListener("resize", ()=>{ if(currentPageId) sizeCanvasFrame(); });
+window.addEventListener("resize", ()=>{ if(currentPageId){ sizeCanvasFrame(); applyZoom(); } });
 
 /* ---------- Open / exit a page ---------- */
 let outlineRetryTimer = null;
@@ -1041,7 +1091,7 @@ function loadOutlineWithRetry(src){
 
 function openPage(page){
   currentPageId = page.id;
-  currentZoom = 1;
+  currentZoom = 1; panX = 0; panY = 0;
   applyZoom();
   undoStack = [];
   updateUndoBtnState();
@@ -1268,6 +1318,7 @@ function drawShape(cx, cy, shape, size, color){
 let activePointerId = null;
 
 function handleStart(evt){
+  if (gestureActive) return;                 // fingers are zooming/moving the picture, not drawing
   if (activePointerId !== null && evt.pointerId !== activePointerId) return;
   activePointerId = evt.pointerId;
   evt.preventDefault();
@@ -1317,6 +1368,80 @@ canvasFrame.addEventListener("pointerdown", handleStart);
 canvasFrame.addEventListener("pointermove", handleMove);
 window.addEventListener("pointerup", handleEnd);
 window.addEventListener("pointercancel", handleEnd);
+
+/* ---------- Two-finger pinch to zoom + two-finger drag to move around ----------
+   Only counts when the 2nd finger lands within GESTURE_WINDOW_MS of the 1st. A touch that lands later
+   (like a resting palm) is ignored, so it can't zoom or draw. If the 1st finger had already started
+   a stroke, that stroke is taken back so a two-finger gesture never leaves a stray mark. */
+const GESTURE_WINDOW_MS = 300;
+const gesturePtrs = new Map();     // pointerId -> {x, y}
+let gestureActive = false;
+let firstTouchTime = 0;
+let gesturePrev = null;            // {dist, mx, my} from the previous move
+const gestureWrap = document.querySelector(".canvas-wrap");
+
+function cancelCurrentStroke(){
+  if (!drawing) return;
+  drawing = false; lastPt = null; lastStampPt = null; lastDabPt = null; activePointerId = null;
+  const prev = undoStack.pop();
+  updateUndoBtnState();
+  if (prev){
+    const img = new Image();
+    img.onload = ()=>{ ctx.clearRect(0,0,drawCanvas.width,drawCanvas.height); ctx.drawImage(img, 0,0, drawCanvas.width, drawCanvas.height); };
+    img.src = prev;
+  }
+}
+
+function gestureMeasure(){
+  const pts = Array.from(gesturePtrs.values());
+  if (pts.length < 2) return null;
+  const [p, q] = pts;
+  return { dist: Math.hypot(q.x-p.x, q.y-p.y), mx: (p.x+q.x)/2, my: (p.y+q.y)/2 };
+}
+
+gestureWrap.addEventListener("pointerdown", (e)=>{
+  if (e.pointerType !== "touch") return;
+  if (e.target.closest && e.target.closest("#palette")) return;
+  if (gesturePtrs.size === 0){
+    firstTouchTime = e.timeStamp;
+    gesturePtrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    return;
+  }
+  if (gestureActive || gesturePtrs.size !== 1) return;                 // already gesturing, or a 3rd finger
+  if (e.timeStamp - firstTouchTime > GESTURE_WINDOW_MS) return;        // too late: treat as a resting palm
+  cancelCurrentStroke();
+  gesturePtrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  gestureActive = true;
+  gesturePrev = gestureMeasure();
+});
+
+gestureWrap.addEventListener("pointermove", (e)=>{
+  if (!gestureActive || !gesturePtrs.has(e.pointerId)) return;
+  gesturePtrs.set(e.pointerId, {x:e.clientX, y:e.clientY});
+  const now = gestureMeasure();
+  if (!now || !gesturePrev || !gesturePrev.dist) { gesturePrev = now; return; }
+  const newZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, currentZoom * (now.dist / gesturePrev.dist)));
+  const r = newZoom / currentZoom;
+  // keep the spot between your fingers fixed while zooming, and follow the fingers as they move
+  const rect = canvasFrame.getBoundingClientRect();
+  const cx = rect.left + rect.width/2, cy = rect.top + rect.height/2;
+  const newCx = now.mx - (gesturePrev.mx - cx) * r;
+  const newCy = now.my - (gesturePrev.my - cy) * r;
+  panX += newCx - cx;
+  panY += newCy - cy;
+  currentZoom = newZoom;
+  applyZoom();
+  gesturePrev = now;
+});
+
+function gestureTouchEnded(e){
+  if (!gesturePtrs.has(e.pointerId)) return;
+  gesturePtrs.delete(e.pointerId);
+  gesturePrev = null;
+  if (gesturePtrs.size === 0) gestureActive = false;   // drawing is allowed again once every finger is up
+}
+window.addEventListener("pointerup", gestureTouchEnded);
+window.addEventListener("pointercancel", gestureTouchEnded);
 
 document.addEventListener("visibilitychange", ()=>{ if(document.hidden) saveProgress(); });
 
@@ -1445,6 +1570,8 @@ let pendingDeleteId = null;
 let currentMathAnswer = 0;
 
 function closeDeleteModal(){
+  const box = document.getElementById("deleteMathAnswer");
+  box.blur(); box.disabled = true;     // never leave a hidden box holding keyboard focus
   document.getElementById("deleteModal").classList.remove("show");
   document.getElementById("deleteErrorMsg").style.display = "none";
   pendingDeleteId = null;
@@ -1456,6 +1583,7 @@ function openDeleteModal(pageId){
   const num2 = Math.floor(Math.random() * 8) + 3;
   currentMathAnswer = num1 + num2;
   document.getElementById("deleteGateText").textContent = `Adult Gate: What is ${num1} + ${num2}?`;
+  document.getElementById("deleteMathAnswer").disabled = false;
   document.getElementById("deleteMathAnswer").value = "";
   document.getElementById("deleteErrorMsg").style.display = "none";
   document.getElementById("deleteModal").classList.add("show");
@@ -1490,6 +1618,8 @@ let pendingWipeId = null;
 let currentWipeAnswer = 0;
 
 function closeWipeModal(){
+  const box = document.getElementById("wipeMathAnswer");
+  box.blur(); box.disabled = true;     // never leave a hidden box holding keyboard focus
   document.getElementById("wipeModal").classList.remove("show");
   document.getElementById("wipeErrorMsg").style.display = "none";
   pendingWipeId = null;
@@ -1501,6 +1631,7 @@ function openWipeModal(pageId){
   const num2 = Math.floor(Math.random() * 8) + 3;
   currentWipeAnswer = num1 + num2;
   document.getElementById("wipeGateText").textContent = `Adult Gate: What is ${num1} + ${num2}?`;
+  document.getElementById("wipeMathAnswer").disabled = false;
   document.getElementById("wipeMathAnswer").value = "";
   document.getElementById("wipeErrorMsg").style.display = "none";
   document.getElementById("wipeModal").classList.add("show");
