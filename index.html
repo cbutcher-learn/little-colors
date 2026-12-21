@@ -119,10 +119,17 @@
   .dots .d{ width:9px; height:9px; border-radius:50%; background:#B9D9EA; }
   .dots .d.active{ background:var(--sky-deep); width:22px; border-radius:6px; }
   .version-tag{
-    position:absolute; bottom:8px; right:12px;
+    position:absolute; bottom:0; right:0; padding:8px 12px;
     font-size:11px; color:#B9D9EA; font-weight:700;
-    pointer-events:none; z-index:5; user-select:none;
+    pointer-events:auto; cursor:pointer; z-index:5; user-select:none;
   }
+  /* appears only when a newer version has been published (adult gate protects the Refresh itself) */
+  .update-badge{
+    display:none; position:absolute; right:12px; bottom:40px; z-index:6;
+    padding:9px 16px; border-radius:22px; background:var(--sun); color:var(--ink);
+    font-weight:800; font-size:15px; border:3px solid #fff; box-shadow:0 3px 0 rgba(0,0,0,.2);
+  }
+  .update-badge.show{ display:block; }
   .storage-ticker{
     position:absolute; bottom:8px; left:12px;
     font-size:11px; color:#B9D9EA; font-weight:700;
@@ -261,7 +268,8 @@
 
     <input type="file" id="pdfInput" accept="application/pdf,image/png,image/jpeg,image/jpg,image/webp" multiple style="display:none;">
     <div class="storage-ticker" id="storageTicker"></div>
-    <div class="version-tag">v2.0</div>
+    <div class="version-tag" id="versionTag"></div>
+    <button class="update-badge" id="updateBadge">⬆ Update available</button>
   </div>
 
   <!-- ============ DRAW ============ -->
@@ -348,6 +356,19 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="updateModal">
+    <div class="modal-card">
+      <p id="updateStatus">Checking for updates…</p>
+      <p id="updateGateText">Adult Gate: What is 7 + 5?</p>
+      <input type="number" id="updateMathAnswer" inputmode="numeric" disabled style="font-size:24px; width:100px; text-align:center; margin-bottom:12px; padding:8px; border-radius:12px; border:3px solid var(--sky-deep);">
+      <p id="updateErrorMsg" style="color:var(--coral); font-size:14px; margin:0 0 12px 0; display:none;">Incorrect answer, try again!</p>
+      <div class="modal-actions">
+        <button class="sticker btn-yes" id="confirmUpdate">Refresh app</button>
+        <button class="sticker btn-no" id="cancelUpdate">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="exportModal">
     <div class="modal-card">
       <p>Save this picture as an image? Next you can choose Save Image (Photos) or Save to Files.</p>
@@ -373,10 +394,10 @@
 
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="lib/pdf.min.js"></script>
 <script>
 if (window.pdfjsLib) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "lib/pdf.worker.min.js";
 }
 
 /* ---------- Animal outline library disabled — custom imported pages only ---------- */
@@ -1500,6 +1521,10 @@ document.getElementById("importBtn").addEventListener("pointerup", ()=>{
   }
   document.getElementById("pdfInput").click();
 });
+/* >>> THE VERSION NUMBER: change it here, and only here, for each new release. <<<
+   The corner tag, the "Update available" check, and the Refresh screen all read this. */
+const APP_VERSION = "2.1";
+
 async function fileToOutlineData(file){
   const maxDim = 1200;
   if (file.type === "application/pdf"){
@@ -1816,6 +1841,148 @@ document.getElementById("confirmExport").addEventListener("pointerup", ()=>{
   }
 });
 
+/* ---------- App updates ----------
+   - On launch, and whenever the app wakes up, it quietly looks at the newest index.html and compares versions.
+     If they differ, an "Update available" badge shows on the home screen.
+   - Tapping the badge (or the version tag) opens a screen behind the Adult Gate with "Refresh app".
+   - Refresh clears the app's saved files and reloads. Your pictures live elsewhere and are NOT touched.
+   - It only clears anything after confirming the new files can really be reached, so it can never
+     leave the app with nothing saved while offline. */
+const UPDATE_CHECK_MIN_MS = 2 * 60 * 1000;
+let latestVersion = null, updateAvailable = false;
+let lastUpdateCheck = 0, lastWakeCheck = 0, updateCheckInFlight = null;
+let currentUpdateAnswer = 0, refreshing = false;
+
+async function fetchFresh(path){
+  const res = await fetch(`${path}?vcheck=${Date.now()}`, {cache:"no-store"});
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res;
+}
+
+async function fetchLatestVersion(){
+  const text = await (await fetchFresh("index.html")).text();
+  const m = text.match(/const APP_VERSION\s*=\s*"([^"]+)"/);
+  if (!m) throw new Error("No version found");
+  return m[1];
+}
+
+function setUpdateBadge(){
+  document.getElementById("updateBadge").classList.toggle("show", updateAvailable);
+}
+
+function checkForUpdate(force){
+  if (!force && Date.now() - lastUpdateCheck < UPDATE_CHECK_MIN_MS) return Promise.resolve(null);
+  if (updateCheckInFlight) return updateCheckInFlight;
+  updateCheckInFlight = (async ()=>{
+    try{
+      const v = await fetchLatestVersion();
+      latestVersion = v;
+      updateAvailable = (v !== APP_VERSION);
+      lastUpdateCheck = Date.now();
+      setUpdateBadge();
+      return {ok:true, latest:v};
+    }catch(e){
+      return {ok:false};
+    }finally{
+      updateCheckInFlight = null;
+    }
+  })();
+  return updateCheckInFlight;
+}
+
+function renderUpdateStatus(result){
+  const el = document.getElementById("updateStatus");
+  if (!result || !result.ok){
+    el.textContent = `Couldn't check for updates right now (are you online?). You're on v${APP_VERSION}.`;
+  } else if (result.latest !== APP_VERSION){
+    el.textContent = `You're on v${APP_VERSION}. The newest version is v${result.latest}. Tap Refresh to update. Your pictures are safe.`;
+  } else {
+    el.textContent = `You're up to date (v${APP_VERSION}). If something looks wrong, Refresh re-downloads the app. Your pictures are safe.`;
+  }
+}
+
+function closeUpdateModal(){
+  if (refreshing) return;
+  const box = document.getElementById("updateMathAnswer");
+  box.blur(); box.disabled = true;
+  document.getElementById("updateModal").classList.remove("show");
+  document.getElementById("updateErrorMsg").style.display = "none";
+}
+
+function openUpdateModal(){
+  const num1 = Math.floor(Math.random() * 8) + 3;
+  const num2 = Math.floor(Math.random() * 8) + 3;
+  currentUpdateAnswer = num1 + num2;
+  document.getElementById("updateGateText").textContent = `Adult Gate: What is ${num1} + ${num2}?`;
+  const box = document.getElementById("updateMathAnswer");
+  box.disabled = false; box.value = "";
+  document.getElementById("updateErrorMsg").style.display = "none";
+  document.getElementById("updateStatus").textContent = "Checking for updates…";
+  document.getElementById("updateModal").classList.add("show");
+  checkForUpdate(true).then(renderUpdateStatus);
+}
+
+async function refreshApp(){
+  refreshing = true;
+  const status = document.getElementById("updateStatus");
+  const confirmBtn = document.getElementById("confirmUpdate");
+  confirmBtn.disabled = true;
+  status.textContent = "Refreshing…";
+  try{
+    // 1) Make sure the new files can really be reached BEFORE throwing anything away
+    await fetchFresh("index.html");
+    await fetchFresh("service-worker.js");
+  }catch(e){
+    status.textContent = "Couldn't reach the new version, so nothing was changed. Please try again when you're online.";
+    confirmBtn.disabled = false; refreshing = false;
+    return;
+  }
+  // 2) Clear the app's saved files (never the pictures, which are in the database)
+  try{
+    if (navigator.serviceWorker){
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    }
+  }catch(e){ console.warn("Could not unregister", e); }
+  try{
+    if (window.caches){
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+  }catch(e){ console.warn("Could not clear caches", e); }
+  // 3) Load the newest version (the changing address skips any leftover browser copy)
+  location.replace(location.pathname + "?refreshed=" + Date.now());
+}
+
+document.getElementById("versionTag").addEventListener("pointerup", openUpdateModal);
+document.getElementById("updateBadge").addEventListener("pointerup", openUpdateModal);
+document.getElementById("cancelUpdate").addEventListener("pointerup", closeUpdateModal);
+document.getElementById("updateModal").addEventListener("pointerup", (e)=>{
+  if (e.target.id === "updateModal") closeUpdateModal();
+});
+document.getElementById("confirmUpdate").addEventListener("pointerup", ()=>{
+  if (refreshing) return;
+  const input = parseInt(document.getElementById("updateMathAnswer").value, 10);
+  if (input === currentUpdateAnswer){
+    refreshApp();
+  } else {
+    document.getElementById("updateErrorMsg").style.display = "block";
+    document.getElementById("updateMathAnswer").value = "";
+    document.getElementById("updateMathAnswer").focus();
+  }
+});
+
+/* When the app wakes up after sleeping in the background, look for updates again */
+document.addEventListener("visibilitychange", ()=>{
+  if (document.hidden) return;
+  if (Date.now() - lastWakeCheck < UPDATE_CHECK_MIN_MS) return;
+  lastWakeCheck = Date.now();
+  checkForUpdate(false);
+  try{
+    if (navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r && r.update()).catch(()=>{});
+  }catch(e){}
+});
+
 /* ---------- Init ---------- */
 /* Keep the screen from highlighting text/images or showing copy/save menus (the Adult Gate box stays editable) */
 function isEditableTarget(t){
@@ -1826,15 +1993,17 @@ document.addEventListener("selectstart", (e)=>{ if (!isEditableTarget(e.target))
 document.addEventListener("contextmenu", (e)=>{ if (!isEditableTarget(e.target)) e.preventDefault(); });
 document.addEventListener("dragstart", (e)=>{ e.preventDefault(); });
 
+document.getElementById("versionTag").textContent = "v" + APP_VERSION;
 renderColors();
-initStorage().then(()=> renderHome());
+initStorage().then(()=>{ renderHome(); checkForUpdate(true); });
   
-// Comment these out while active testing:
-//if ("serviceWorker" in navigator){
-  //window.addEventListener("load", ()=>{
-    //navigator.serviceWorker.register("service-worker.js").catch(()=>{});
-  //});
-//}
+/* Offline support: lets the app open and work with no internet (see service-worker.js) */
+if ("serviceWorker" in navigator){
+  window.addEventListener("load", ()=>{
+    navigator.serviceWorker.register("service-worker.js", {updateViaCache:"none"})
+      .catch(err => console.warn("Offline support could not be set up:", err));
+  });
+}
 </script>
 </body>
 </html>
